@@ -41,3 +41,6 @@ dialog{width:min(560px,calc(100% - 32px));max-height:calc(100vh - 32px);overflow
 #copy-state.copied{padding:2px 6px;border:1px solid var(--success);border-radius:6px;background:var(--canvas);font-size:13px}
 .folder-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 @media(max-width:560px){.folder-actions{width:100%;justify-content:flex-end}.folder-actions .button{font-size:12px}}
+.clone-privacy{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px}.clone-privacy input{width:auto}
+@media(max-width:560px){.repository-selector{flex-wrap:wrap;gap:6px}.repo-picker-hint{display:block;flex-basis:100%}}
+.repo-result-row{display:flex;align-items:center;border-bottom:1px solid var(--border)}.repo-result-row:last-child{border-bottom:0}.repo-result-row .tool-row{flex:1;min-width:0;border-bottom:0}.repo-result-row .clone-only{flex:none;margin:4px 8px;font-size:12px}
