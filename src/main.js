@@ -269,18 +269,20 @@ async function cloneGithub(url) {
   print('Checking source and destination on GitHub…');
   const plan=await prepareGithubClone(token,url,cloneTarget);
   let options={}; const source=`${plan.source.owner}/${plan.source.name} (${plan.sourceBranch})`;
+  const submoduleNote=plan.submodules.length ? ` This preserves ${plan.submodules.length} submodule pointer${plan.submodules.length===1?'':'s'} (${plan.submodules.join(', ')}), not the contents of those repositories. Relative submodule URLs may need updating.` : '';
   if (plan.targetMode==='new') {
-    options=await cloneDialog({title:'New repository',name:true,description:`Copy files from ${source} into a new repository owned by ${plan.login}. This copies the current files only, not Git history, issues or pull requests. Your local folder is not changed.`});
+    options=await cloneDialog({title:'New repository',name:true,description:`Copy files from ${source} into a new repository owned by ${plan.login}. This copies the current files only, not Git history, issues or pull requests. Your local folder is not changed.${submoduleNote}`});
     if (!options) return print('Clone cancelled. No repository was created.');
     if (plan.sourcePrivate && !options.private) { const ok=await cloneDialog({title:'Publish private source files?',typed:true,description:`This will publish files from private repository ${source} in a public repository named ${plan.login}/${options.name}. Anyone can read them.`}); if(!ok)return print('Clone cancelled. No repository was created.'); }
   } else {
     const dest=`${plan.dest.owner}/${plan.dest.name}`; const privacy=plan.sourcePrivate && !plan.destPrivate;
     const warning=plan.nonReadme ? `Continuing will replace every file on ${dest}'s ${plan.destBranch} branch with files from ${source}. Existing files disappear from that branch, but its earlier commits remain. Other branches are not changed.` : plan.hasFiles ? `The README on ${dest}'s ${plan.destBranch} branch will be replaced with files from ${source}. Earlier commits and other branches remain.` : `Copy files from ${source} into the empty repository ${dest}, on its ${plan.destBranch} branch?`;
-    const ok=await cloneDialog({title:plan.nonReadme?'Replace repository files?':'Copy repository files?',typed:plan.nonReadme || privacy,description:`${warning} ${privacy?'This also publishes private source files in a public repository. ':''}Only current files are copied, not the source history, issues or pull requests. Your local folder is not changed.`});
+    const ok=await cloneDialog({title:plan.nonReadme?'Replace repository files?':'Copy repository files?',typed:plan.nonReadme || privacy,description:`${warning} ${privacy?'This also publishes private source files in a public repository. ':''}Only current files are copied, not the source history, issues or pull requests. Your local folder is not changed.${submoduleNote}`});
     if(!ok)return print('Clone cancelled. No repository files were changed.');
   }
   print('Copying files on GitHub…');
-  const result=await executeGithubClone(token,plan,options); selectCloneTarget({mode:'existing',name:result.name,url:result.url});
+  const progress=document.createElement('div'); progress.className='output-line'; progress.setAttribute('role','status'); progress.setAttribute('aria-live','polite'); output.append(progress);
+  const result=await executeGithubClone(token,plan,options,message=>{progress.textContent=message; body.scrollTop=body.scrollHeight;}); selectCloneTarget({mode:'existing',name:result.name,url:result.url});
   print(`Copied ${source} to ${result.url} (branch ${result.branch}). Local files were not changed.`, 'success');
 }
 async function command(line) {

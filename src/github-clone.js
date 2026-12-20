@@ -48,14 +48,42 @@ function sourceEntries(items) {
   const files=[]; let bytes=0;
   for (const entry of items) {
     if (entry.type === 'tree') continue;
-    if (entry.type !== 'blob' || !['100644','100755','120000'].includes(entry.mode) || !sha(entry.sha)) throw new Error('This repository contains submodules or unsupported Git entries; no files were changed.');
+    const isBlob=entry.type === 'blob' && ['100644','100755','120000'].includes(entry.mode);
+    const isSubmodule=entry.type === 'commit' && entry.mode === '160000';
+    if ((!isBlob && !isSubmodule) || !sha(entry.sha)) throw new Error('This repository contains unsupported Git entries; no files were changed.');
     if (typeof entry.path !== 'string' || entry.path.split('/').some(p=>!p || p==='.' || p==='..' || p.toLowerCase()==='.git') || /[\x00-\x1f]/.test(entry.path)) throw new Error('This repository has an unsupported file path.');
-    if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > 20 * 1024 * 1024) throw new Error('A source file exceeds the 20 MiB copy limit.');
-    bytes += entry.size; files.push({path:entry.path,mode:entry.mode,sha:entry.sha,size:entry.size});
-    if (files.length > 1000 || bytes > 50 * 1024 * 1024) throw new Error('Copy limit: 1,000 files and 50 MiB. No repository files were changed.');
+    const size=isSubmodule ? 0 : entry.size;
+    if (!Number.isSafeInteger(size) || size < 0 || size > 20 * 1024 * 1024) throw new Error('A source file exceeds the 20 MiB copy limit.');
+    bytes += size; files.push({path:entry.path,mode:entry.mode,type:entry.type,sha:entry.sha,size});
+    if (files.length > 1000 || bytes > 50 * 1024 * 1024) throw new Error('Copy limit: 1,000 entries and 50 MiB. No repository files were changed.');
   }
   if (!files.length) throw new Error('The source repository contains no files to copy.');
   return files;
+}
+// GitHub can create UTF-8 blobs directly while creating a tree. Round-trip the
+// bytes (including BOM) first so arbitrary binary data is never changed.
+function asUtf8(base64) {
+  const binary=atob(base64), bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+  if (bytes.includes(0)) return null;
+  try {
+    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+    const roundtrip=new TextEncoder().encode(text);
+    return roundtrip.length===bytes.length && roundtrip.every((v,i)=>v===bytes[i]) ? text : null;
+  } catch { return null; }
+}
+async function verifyTree(token, repo, treeSha, files) {
+  const result=await api(token,`${repoPath(repo)}/git/trees/${treeSha}?recursive=1`);
+  if (result?.truncated || !Array.isArray(result?.tree)) throw new Error('Could not verify the copied tree. No branch was changed.');
+  const found=result.tree.filter(x=>x.type!=='tree');
+  if (found.length!==files.length) throw new Error('Copied tree differs from the source. No branch was changed.');
+  const expected=new Map(files.map(f=>[f.path,f]));
+  for(const item of found) {
+    const f=expected.get(item.path);
+    if(!f || item.mode!==f.mode || item.type!==f.type || typeof item.sha!=='string' || item.sha.toLowerCase()!==f.sha.toLowerCase()) throw new Error('Copied tree differs from the source. No branch was changed.');
+    expected.delete(item.path);
+  }
+  if(expected.size) throw new Error('Copied tree differs from the source. No branch was changed.');
 }
 export async function prepareGithubClone(token, sourceUrl, target) {
   const source = parseRepo(sourceUrl);
@@ -65,7 +93,7 @@ export async function prepareGithubClone(token, sourceUrl, target) {
   const sourceInfo = await metadata(token, source);
   const sourceHead = await branchHead(token, source, sourceInfo.default_branch);
   const files = sourceEntries(await tree(token, source, sourceHead));
-  const plan = {source, sourceHead, sourceBranch:sourceInfo.default_branch, sourcePrivate:!!sourceInfo.private, files, login:user.login, targetMode:target.mode};
+  const plan = {source, sourceHead, sourceBranch:sourceInfo.default_branch, sourcePrivate:!!sourceInfo.private, files, submodules:files.filter(f=>f.type==='commit').map(f=>f.path), login:user.login, targetMode:target.mode};
   if (target.mode === 'existing') {
     const dest = parseRepo(target.url);
     if (dest.owner.toLowerCase() !== user.login.toLowerCase()) throw new Error('Choose a repository owned by the GitHub account you connected.');
@@ -88,14 +116,14 @@ export async function executeGithubClone(token, plan, options = {}, progress = (
   // Download and validate every blob before creating a repository or changing a branch.
   const contents = new Map(); let total=0;
   for (const file of plan.files) {
-    if (contents.has(file.sha)) continue;
+    if (file.type === 'commit' || contents.has(file.sha)) continue;
     const blob = await api(token, `${repoPath(plan.source)}/git/blobs/${file.sha}`);
     if (blob?.encoding !== 'base64' || blob.sha !== file.sha || blob.size !== file.size || typeof blob.content !== 'string') throw new Error('GitHub returned an incomplete source file. No repository files were changed.');
     const base64 = blob.content.replace(/\s/g,'');
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64) || Math.floor(base64.length * 3 / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0) !== file.size) throw new Error('GitHub returned an invalid source file. No repository files were changed.');
     if (file.size < 1024 && atob(base64).startsWith('version https://git-lfs.github.com/spec/v1\n')) throw new Error('Git LFS content cannot be copied safely yet. No repository files were changed.');
     total += file.size; if (total > 50 * 1024 * 1024) throw new Error('Source exceeds the 50 MiB copy limit.');
-    contents.set(file.sha, base64); progress(`Read ${contents.size} source files…`);
+    contents.set(file.sha, {base64,text:asUtf8(base64)}); progress(`Read ${contents.size} source files…`);
   }
   let dest=plan.dest, branch=plan.destBranch, head=plan.destHead, created=false;
   if (plan.targetMode === 'new') {
@@ -124,14 +152,25 @@ export async function executeGithubClone(token, plan, options = {}, progress = (
       const initial=await api(token,`${repoPath(dest)}/git/commits/${head}`);
       if (!Array.isArray(initial.parents) || initial.parents.length !== 0 || (await branchHead(token,dest,branch,false)) !== head) throw new Error('The repository changed during initialization. No existing files were replaced; check GitHub before retrying.');
     }
-    const blobs=new Map();
-    for (const [sourceSha,base64] of contents) {
-      const result=await api(token,`${repoPath(dest)}/git/blobs`,{method:'POST',body:{content:base64,encoding:'base64'}});
-      if (!sha(result?.sha) || result.sha !== sourceSha) throw new Error('GitHub did not confirm a copied file.');
-      blobs.set(sourceSha,result.sha); progress(`Copied ${blobs.size} source files…`);
+    const blobs=new Map(); let uploaded=0;
+    for (const [sourceSha,value] of contents) {
+      if (value.text !== null) continue;
+      // Blob writes are content-addressed; only non-UTF-8 files need a
+      // separate request. Pacing reduces GitHub's content-generation limits.
+      if (uploaded) await new Promise(resolve=>setTimeout(resolve,1100));
+      const result=await api(token,`${repoPath(dest)}/git/blobs`,{method:'POST',body:{content:value.base64,encoding:'base64'}});
+      if (!sha(result?.sha) || result.sha.toLowerCase() !== sourceSha.toLowerCase()) throw new Error('GitHub did not confirm a copied file.');
+      blobs.set(sourceSha,result.sha); uploaded++; progress(`Copied ${uploaded} binary files…`);
     }
-    const madeTree=await api(token,`${repoPath(dest)}/git/trees`,{method:'POST',body:{tree:plan.files.map(f=>({path:f.path,mode:f.mode,type:'blob',sha:blobs.get(f.sha)}))}});
+    const entries=plan.files.map(f=>{
+      if(f.type==='commit') return {path:f.path,mode:f.mode,type:'commit',sha:f.sha};
+      const value=contents.get(f.sha);
+      return value.text !== null ? {path:f.path,mode:f.mode,type:'blob',content:value.text} : {path:f.path,mode:f.mode,type:'blob',sha:blobs.get(f.sha)};
+    });
+    progress('Creating and verifying the copied tree…');
+    const madeTree=await api(token,`${repoPath(dest)}/git/trees`,{method:'POST',body:{tree:entries}});
     if (!sha(madeTree?.sha)) throw new Error('GitHub did not confirm the copied tree.');
+    await verifyTree(token,dest,madeTree.sha,plan.files);
     const commit=await api(token,`${repoPath(dest)}/git/commits`,{method:'POST',body:{message:`Copy files from ${plan.source.owner}/${plan.source.name}`,tree:madeTree.sha,parents:head?[head]:[]}});
     if (!sha(commit?.sha)) throw new Error('GitHub did not confirm the new commit.');
     const finalInfo=await metadata(token,dest);
