@@ -44,3 +44,5 @@ dialog{width:min(560px,calc(100% - 32px));max-height:calc(100vh - 32px);overflow
 .clone-privacy{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px}.clone-privacy input{width:auto}
 @media(max-width:560px){.repository-selector{flex-wrap:wrap;gap:6px}.repo-picker-hint{display:block;flex-basis:100%}}
 .repo-result-row{display:flex;align-items:center;border-bottom:1px solid var(--border)}.repo-result-row:last-child{border-bottom:0}.repo-result-row .tool-row{flex:1;min-width:0;border-bottom:0}.repo-result-row .clone-only{flex:none;margin:4px 8px;font-size:12px}
+
+.release-file-status{font-size:12px;color:var(--muted);margin:-8px 0 16px;overflow-wrap:anywhere}
