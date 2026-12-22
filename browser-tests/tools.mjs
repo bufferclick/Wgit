@@ -13,6 +13,7 @@ const close=()=>page.locator('.tool-close').click();
 async function command(value,expected){const input=page.locator('#command-input');await input.fill(value);await input.press('Enter');await page.waitForFunction(()=>document.querySelector('#terminal-form').dataset.busy!=='true');if(expected)assert.match(await page.locator('#terminal-output').textContent(),expected);}
 try {
  await page.goto('http://localhost:4173');
+ await page.locator('.commands .tool-card').first().waitFor();
  assert.equal(await page.getByText('Everything in one place').count(),0); assert.equal(await page.getByText('QUICK COMMANDS').count(),0); assert.equal(await page.locator('.tab[href="/notifications"] svg').count(),1); assert.equal(await page.locator('.commands .tool-card').count(),6); assert.equal(await page.locator('.repository-selector #select-github-repo').count(),1);
  await page.evaluate(async()=>{const root=await navigator.storage.getDirectory();const project=await root.getDirectoryHandle('tool-project',{create:true});const file=await project.getFileHandle('hello.txt',{create:true});const w=await file.createWritable();await w.write('hello world\n');await w.close();window.showDirectoryPicker=async()=>project;});
  await page.locator('#open-folder').click();await page.waitForFunction(()=>document.querySelector('#side-folder').textContent==='tool-project');

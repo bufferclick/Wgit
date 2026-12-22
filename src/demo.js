@@ -2,7 +2,7 @@
 // Only the explicit source paths below are included; hidden files and secrets are not discovered.
 const files = import.meta.glob([
   '../.gitignore', '../README.md', '../index.html', '../favicon.svg', '../package.json', '../package-lock.json', '../vite.config.js',
-  '../src/*.{js,css}', '../functions/api/*.js', '../functions/api/git/*.js',
+  '../src/*.{js,css}', '../functions/api/*.js', '../functions/api/git/*.js', '../functions/api/release/*.js',
   '../supabase/functions/community/*.ts', '../supabase/migrations/*.sql',
   '../test/*.js', '../browser-tests/*.mjs'
 ], { query: '?raw', import: 'default' });

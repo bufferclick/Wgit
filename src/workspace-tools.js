@@ -62,10 +62,10 @@ export function mountTools({ getState, exclusive, refresh, identity, insertComma
   async function repoPicker() {
     content.replaceChildren();
     content.append(button('New empty repository',()=>{ selectCloneTarget({mode:'new'}); dialog.close(); },'button primary'));
-    content.append(el('p','tool-muted','Choose a destination for wgit clone. A new destination does not change your local origin; local wgit push still uses that origin. Choose Clone into to leave your local origin unchanged; selecting a repository name also sets origin if a local Git repository is open. Cloning changes GitHub, not your local folder.'));
+    content.append(el('p','tool-muted','Choose an existing repository for wgit release or a destination for wgit clone. When a release file is selected, choosing a repository does not change local origin. Otherwise, choose Clone into to leave origin unchanged; selecting a repository name may set origin for local Git work. A new repository option is for cloning only.'));
     const note=el('p','tool-muted','Connect with GitHub OAuth to list your repositories. The repo scope grants broad read and write access to private repositories, even though this picker only reads. You can revoke it in GitHub settings. OAuth is not used for Git pushes; those still use your separate PAT.'); content.append(note);
     const state=getState();
-    if (!state.fs) { content.append(el('p','tool-muted','A folder is optional for wgit clone. Open a folder or demo to set a Git remote for local work.')); const open=el('div','tool-bar'); open.append(button('Open folder',()=>{dialog.close();openFolder();}),button('Open demo',()=>{dialog.close();openDemo();})); content.append(open); }
+    if (!state.fs) { content.append(el('p','tool-muted','A folder is optional for wgit clone and wgit release. Open a folder or demo to set a Git remote for local work.')); const open=el('div','tool-bar'); open.append(button('Open folder',()=>{dialog.close();openFolder();}),button('Open demo',()=>{dialog.close();openDemo();})); content.append(open); }
     else if (!state.repo) { const hint=el('p','repo-init-hint'); hint.append(document.createTextNode('Initialize Git in this folder first by running ')); const init=button('git init',()=>{dialog.close();insertCommand('git init');},'text-button'); hint.append(init,document.createTextNode('.')); content.append(hint); }
     const token=await providerToken();
     content.append(button(token?'Reconnect GitHub with repository access':'Connect GitHub for repository access',()=>{if(confirm('GitHub will request repo access, including write access to private repositories. Continue?')) { try { sessionStorage.setItem('wgit.open-repo-picker','1'); } catch {} connectRepositories().catch(e=>message(e.message,true)); }}));
@@ -79,7 +79,7 @@ export function mountTools({ getState, exclusive, refresh, identity, insertComma
       list.replaceChildren();
       if(!repos.length) { list.append(el('p','tool-empty','No matching repositories found.')); return; }
       for(const r of repos) { const row=el('div','repo-result-row'); row.append(button(`${r.name} ${r.private?'· private':'· public'}`,()=>act(async()=>{
-        const {fs,repo}=getState(); if (!fs || !repo || await repositoryState(fs,repo) !== 'ready') { selectCloneTarget({mode:'existing',name:r.name,url:r.url}); dialog.close(); return; } const opts={fs,dir:repo}; const old=(await git.listRemotes(opts)).find(x=>x.remote==='origin');
+        const {fs,repo,hasReleaseFile}=getState(); if (hasReleaseFile || !fs || !repo || await repositoryState(fs,repo) !== 'ready') { selectCloneTarget({mode:'existing',name:r.name,url:r.url}); dialog.close(); return; } const opts={fs,dir:repo}; const old=(await git.listRemotes(opts)).find(x=>x.remote==='origin');
         if(old && await git.getConfig({...opts,path:'remote.origin.pushurl'})) throw new Error('Origin has a separate push URL. Remove it explicitly before changing origin.');
         if(old&&!confirm(`Replace the existing origin with ${r.url}? This does not push or change files.`))return;
         if(old) await git.setConfig({...opts,path:'remote.origin.url',value:r.url}); else await git.addRemote({...opts,remote:'origin',url:r.url}); selectCloneTarget({mode:'existing',name:r.name,url:r.url}); await refresh(); dialog.close();
@@ -87,7 +87,7 @@ export function mountTools({ getState, exclusive, refresh, identity, insertComma
     }
     async function browsePage(page=1) {
       const request=++generation; pages.replaceChildren(); info.textContent='Loading repositories…';
-      try { const repos=await fetchPage(page); if(request!==generation || !info.isConnected || !dialog.open) return; scopeWarning(repos); showRows(repos); info.textContent=`Page ${page} · ${repos.length} repositories. Select a name to set origin (if a local Git repository is open), or Clone into to leave origin unchanged. Neither action copies files.`;
+      try { const repos=await fetchPage(page); if(request!==generation || !info.isConnected || !dialog.open) return; scopeWarning(repos); showRows(repos); info.textContent=`Page ${page} · ${repos.length} repositories. Select a repository for release or clone. Without a selected release file, a name may set local origin; Clone into leaves it unchanged. Neither action uploads files.`;
         if(page>1)pages.append(button('← Previous',()=>browsePage(page-1))); if(repos.pageSize===50)pages.append(button('Next →',()=>browsePage(page+1)));
       } catch(error) { if(request===generation && info.isConnected) { info.textContent=error.message; list.replaceChildren(); } }
     }

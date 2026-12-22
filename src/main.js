@@ -3,6 +3,7 @@ import './polyfills.js';
 import { githubUsername } from './identity.js';
 import { verifiedUser, signIn, signOut, providerToken } from './auth.js';
 import { prepareGithubClone, executeGithubClone, validateCloneName } from './github-clone.js';
+import { prepareGithubRelease, publishGithubRelease, MAX_RELEASE_FILE_SIZE } from './github-release.js';
 import * as git from 'isomorphic-git';
 import LightningFS from '@isomorphic-git/lightning-fs';
 import { createIcons, GitBranch, Github, ArrowUpRight, BookMarked, CodeXml, CircleDot, Terminal, FolderOpen, Trash2, Command, Link, Folder, ArrowUpLeft, Settings, MessageSquare, History, Maximize2, Minimize2, Moon, Sun, Bell, ChevronDown } from 'lucide';
@@ -31,7 +32,7 @@ document.querySelector('#app').innerHTML = `
 <main id="workspace" class="layout">
   <section class="main-column">
     <div class="workspace-label"><img src="${gitIcon}" alt="" /><h1>Browser-based Git workspace</h1></div>
-    <div class="panel folder-panel"><div class="folder-illustration">${icon('folder-open')}</div><div class="folder-copy"><div class="folder-title" id="folder-title">Open a project folder</div><div class="folder-description" id="folder-description">Choose a local folder to use with Git.</div></div><div class="folder-actions"><button class="button" id="open-folder-copy" type="button">Open folder copy</button><button class="button primary" id="open-folder">${icon('folder-open')} Open folder</button></div><input id="folder-copy-input" type="file" webkitdirectory multiple hidden /></div>
+    <div class="panel folder-panel"><div class="folder-illustration">${icon('folder-open')}</div><div class="folder-copy"><div class="folder-title" id="folder-title">Open a project folder</div><div class="folder-description" id="folder-description">Choose a local folder to use with Git.</div></div><div class="folder-actions"><button class="button" id="open-file" type="button">Open file</button><button class="button" id="clear-release-file" type="button" hidden>Clear file</button><button class="button" id="open-folder-copy" type="button">Open folder copy</button><button class="button primary" id="open-folder">${icon('folder-open')} Open folder</button></div><input id="folder-copy-input" type="file" webkitdirectory multiple hidden /><input id="release-file-input" type="file" hidden /></div><p id="release-file-status" class="release-file-status" aria-live="polite">Release file: none selected</p>
     <div class="terminal panel"><div class="terminal-top"><div class="terminal-title">${icon('terminal')} <strong>Terminal</strong><span class="terminal-divider"></span><span>Wgit shell</span></div><div class="terminal-actions"><span id="copy-state" role="status" aria-live="polite">Select text to copy</span><button id="fullscreen-terminal" class="icon-button" title="Expand terminal" aria-label="Expand terminal">${icon('maximize-2')}</button><button id="clear-terminal" class="icon-button" title="Clear terminal" aria-label="Clear terminal">${icon('trash-2')}</button></div></div><div class="terminal-body" id="terminal-body"><div class="terminal-welcome"><div class="terminal-hint">Open a folder or type <span>help</span> for commands.</div></div><div id="terminal-output" aria-live="polite"></div><form id="terminal-form" autocomplete="off"><label for="command-input" class="prompt"><svg class="prompt-git" viewBox="0 0 32 32" aria-hidden="true"><path fill="#3fb950" d="M14.59 1.17a2 2 0 0 1 2.82 0l13.42 13.42a2 2 0 0 1 0 2.82L17.41 30.83a2 2 0 0 1-2.82 0L1.17 17.41a2 2 0 0 1 0-2.82z"/><path d="M9.3 5.9 13.1 9.7v8.2m0-8.2 7.2 7.2" fill="none" stroke="#0d1117" stroke-width="2.1" stroke-linecap="round"/><circle cx="13.1" cy="9.7" r="2.1" fill="#0d1117"/><circle cx="13.1" cy="19.2" r="2.1" fill="#0d1117"/><circle cx="21.1" cy="17.7" r="2.1" fill="#0d1117"/></svg> <span class="prompt-path" id="prompt-path">$</span></label><input id="command-input" aria-label="Terminal command" spellcheck="false" placeholder="Type a command..." /></form></div><div class="terminal-bottom"><span>${icon('command')} Wgit shell <span class="terminal-shortcut">· ↑ ↓ command history</span></span><span>Type <kbd>help</kbd> for a list of commands</span></div></div>
     <div class="repository-selector"><button id="select-github-repo" type="button" aria-label="Select GitHub repository">${icon('github')} <span id="selected-repo-label">Select GitHub repository</span> ${icon('chevron-down')}</button><span class="repo-picker-hint" id="repo-picker-hint">Local origin: not set</span></div>
     <div class="demo-row"><span>Demo project: Wgit files · stored in browser only</span><button id="try-demo" type="button">Open demo</button></div>
@@ -45,7 +46,7 @@ const $ = s => document.querySelector(s);
 const input = $('#command-input'), output = $('#terminal-output'), body = $('#terminal-body');
 let fs = null, cwd = '/workspace', rootName = '', repo = null, history = [], historyIndex = 0, busy = false;
 let workspaceType = null, workspaceId = null, restoringWorkspace = false;
-let cloneTarget = null;
+let cloneTarget = null, releaseFile = null;
 try { const saved=JSON.parse(sessionStorage.getItem('wgit.clone.target')); if (saved?.mode === 'new' || (saved?.mode === 'existing' && typeof saved.url === 'string' && typeof saved.name === 'string')) cloneTarget=saved; } catch {}
 function selectCloneTarget(target) { cloneTarget=target; try { sessionStorage.setItem('wgit.clone.target',JSON.stringify(target)); } catch {} updateCloneLabel(); }
 function updateCloneLabel() { const label=$('#selected-repo-label'); if (cloneTarget) label.textContent=cloneTarget.mode === 'new' ? 'New empty repository' : cloneTarget.name; }
@@ -151,6 +152,15 @@ async function chooseFolder() {
   catch (e) { if (e.name !== 'AbortError') print(`Could not open folder: ${e.message}`, 'error'); }
 }
 $('#open-folder').addEventListener('click', chooseFolder);
+const releaseFileInput=$('#release-file-input');
+$('#open-file').addEventListener('click',()=>{if(busy || restoringWorkspace)return; releaseFileInput.value=''; releaseFileInput.click();});
+releaseFileInput.addEventListener('change',()=>{
+  const file=releaseFileInput.files?.[0]; if(!file || busy || restoringWorkspace)return;
+  if(file.size > MAX_RELEASE_FILE_SIZE) { print('Release files must be at most 20 MiB. The previous selection was not changed.','error'); return; }
+  releaseFile=file; $('#clear-release-file').hidden=false; $('#release-file-status').textContent=`Release file: ${file.name} (${file.size.toLocaleString()} bytes). Select a GitHub repository, then run wgit release "title" "description". File selection lasts until this tab reloads.`;
+  print(`Selected release file: ${file.name}. Your folder and local files were not changed.`,'success'); input.focus();
+});
+$('#clear-release-file').addEventListener('click',()=>{if(busy || restoringWorkspace)return;releaseFile=null;releaseFileInput.value='';$('#clear-release-file').hidden=true;$('#release-file-status').textContent='Release file: none selected';print('Cleared the selected release file.','success');input.focus();});
 const folderCopyInput = $('#folder-copy-input');
 $('#open-folder-copy').addEventListener('click', () => {
   if (busy || restoringWorkspace) return;
@@ -210,7 +220,7 @@ body.addEventListener('pointerup', async () => {
     showCopyState(copied ? 'Copied' : 'Copy blocked — use Ctrl/Cmd+C', !copied);
   }
 });
-const completions = ['help','pwd','ls','cat','cd','clear','git init','git status','git add','git commit','git log','git ls-files','git branch','git switch','git checkout','git config','git remote','git sync','git push','wgit push'];
+const completions = ['help','pwd','ls','cat','cd','clear','git init','git status','git add','git commit','git log','git ls-files','git branch','git switch','git checkout','git config','git remote','git sync','git push','wgit push','wgit release'];
 input.addEventListener('keydown', async e => {
   if (e.key !== 'Tab' || !input.value.trim() || input.selectionStart !== input.value.length) return;
   e.preventDefault(); const original=input.value; let matches=[];
@@ -230,7 +240,7 @@ input.addEventListener('keydown', async e => {
 });
 input.addEventListener('keydown', e => { if (e.key === 'ArrowUp') { e.preventDefault(); if (historyIndex > 0) input.value = history[--historyIndex]; } if (e.key === 'ArrowDown') { e.preventDefault(); if (historyIndex < history.length) historyIndex++; input.value = history[historyIndex] || ''; } });
 function tokenize(str) { const tokens = []; const re = /(?:[^\s"']+|"[^"]*"|'[^']*')+/g; for (const match of str.matchAll(re)) tokens.push(match[0].replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => a ?? b)); return tokens; }
-const help = `Available commands\n  pwd                     Show the current folder\n  ls                      List files and folders\n  cat <file>              Display a UTF-8 text file\n  cd <folder>             Change folder (cd .. to go back)\n  clear                   Clear terminal output\n  git init                Initialize a repository\n  git status [-s]         Show changed files\n  git add <file|.>        Stage files\n  git commit -m "message"  Commit staged changes\n  git log [--oneline] [-n N]  Show commit history\n  git ls-files            List tracked files\n  git branch [name]       List or create branches\n  git branch -M <name>    Rename the current branch\n  git switch <branch>     Switch branches\n  git switch -c <branch>  Create and switch to a branch\n  git config user.name <name>\n  git config user.email <email>\n  git config --get user.name|user.email\n  git remote add <name> <https-url>  Add a GitHub remote\n  git remote -v           List remotes\n  git remote set-url <name> <url>  Change a remote\n  git remote remove <name>       Remove a remote\n  git sync <remote> <branch>      Merge remote history safely\n  git push -u <remote> <branch>   Push and set upstream\n  git push                Push the current branch to its upstream\n  wgit push <branch>      Stage, commit, sync if needed, and push to origin\n  wgit clone <https-url>  Copy a GitHub repository into your selected GitHub destination\n\nGitHub HTTPS push is supported. wgit push stages all non-ignored changes and creates an automatic commit. Conflicts require your choice; no force push is used. Use git sync before a regular push when the remote has existing history. Other hosts, force pushes, pull and shell commands are not supported yet.`;
+const help = `Available commands\n  pwd                     Show the current folder\n  ls                      List files and folders\n  cat <file>              Display a UTF-8 text file\n  cd <folder>             Change folder (cd .. to go back)\n  clear                   Clear terminal output\n  git init                Initialize a repository\n  git status [-s]         Show changed files\n  git add <file|.>        Stage files\n  git commit -m "message"  Commit staged changes\n  git log [--oneline] [-n N]  Show commit history\n  git ls-files            List tracked files\n  git branch [name]       List or create branches\n  git branch -M <name>    Rename the current branch\n  git switch <branch>     Switch branches\n  git switch -c <branch>  Create and switch to a branch\n  git config user.name <name>\n  git config user.email <email>\n  git config --get user.name|user.email\n  git remote add <name> <https-url>  Add a GitHub remote\n  git remote -v           List remotes\n  git remote set-url <name> <url>  Change a remote\n  git remote remove <name>       Remove a remote\n  git sync <remote> <branch>      Merge remote history safely\n  git push -u <remote> <branch>   Push and set upstream\n  git push                Push the current branch to its upstream\n  wgit push <branch>      Stage, commit, sync if needed, and push to origin\n  wgit clone <https-url>  Copy a GitHub repository into your selected GitHub destination\n  wgit release "title" "description"  Publish the selected file as a GitHub release\n\nGitHub HTTPS push is supported. wgit push stages all non-ignored changes and creates an automatic commit. Conflicts require your choice; no force push is used. Use git sync before a regular push when the remote has existing history. Other hosts, force pushes, pull and shell commands are not supported yet.`;
 function requestPushToken(target, action = 'Push') {
   const saved = stored('token'); if (saved) return Promise.resolve(saved);
   return new Promise(resolve => {
@@ -246,7 +256,7 @@ function requestPushToken(target, action = 'Push') {
 }
 // These dialogs identify the exact source, destination and default branch. They
 // never put an OAuth token in terminal history or a URL.
-function cloneDialog({title, description, name=false, typed=false}) {
+function cloneDialog({title, description, name=false, typed=false, actionLabel='Continue'}) {
   return new Promise(resolve => {
     const dialog=document.createElement('dialog'); dialog.setAttribute('aria-labelledby','clone-dialog-title');
     const form=document.createElement('form'); const heading=document.createElement('h2'); heading.id='clone-dialog-title'; heading.textContent=title; form.append(heading);
@@ -256,7 +266,7 @@ function cloneDialog({title, description, name=false, typed=false}) {
       const row=document.createElement('label'); row.className='clone-privacy'; privacy=document.createElement('input'); privacy.type='checkbox'; privacy.checked=true; row.append(privacy,document.createTextNode(' Private repository')); form.append(row); }
     if (typed) { const label=document.createElement('label'); label.htmlFor='clone-confirm'; label.textContent='Type CONTINUE to confirm'; field=document.createElement('input'); field.id='clone-confirm'; field.required=true; field.autocomplete='off'; form.append(label,field); }
     const error=document.createElement('p'); error.className='settings-error'; error.setAttribute('role','alert'); form.append(error);
-    const actions=document.createElement('div'); actions.className='dialog-actions'; const cancel=document.createElement('button'); cancel.type='button'; cancel.className='button'; cancel.textContent='Cancel'; const submit=document.createElement('button'); submit.type='submit'; submit.className='button primary'; submit.textContent=name?'Create and copy':'Continue'; actions.append(cancel,submit); form.append(actions); dialog.append(form); document.body.append(dialog);
+    const actions=document.createElement('div'); actions.className='dialog-actions'; const cancel=document.createElement('button'); cancel.type='button'; cancel.className='button'; cancel.textContent='Cancel'; const submit=document.createElement('button'); submit.type='submit'; submit.className='button primary'; submit.textContent=name?'Create and copy':actionLabel; actions.append(cancel,submit); form.append(actions); dialog.append(form); document.body.append(dialog);
     function finish(value){ dialog.close(); dialog.remove(); resolve(value); }
     cancel.onclick=()=>finish(null); dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});
     form.onsubmit=event=>{event.preventDefault(); if (name && !validateCloneName(field.value.trim())) { error.textContent='Use a valid repository name: letters, numbers, dot, hyphen or underscore.'; return; } if (typed && field.value!=='CONTINUE') { error.textContent='Type CONTINUE exactly to proceed.'; return; } finish(name?{name:field.value.trim(),private:privacy.checked}:true); };
@@ -285,11 +295,25 @@ async function cloneGithub(url) {
   const result=await executeGithubClone(token,plan,options,message=>{progress.textContent=message; body.scrollTop=body.scrollHeight;}); selectCloneTarget({mode:'existing',name:result.name,url:result.url});
   print(`Copied ${source} to ${result.url} (branch ${result.branch}). Local files were not changed.`, 'success');
 }
+async function releaseGithub(title, description) {
+  if (!releaseFile) throw new Error('Choose a file with Open file first.');
+  if (!cloneTarget || cloneTarget.mode !== 'existing') throw new Error('Select an existing GitHub repository in the repository menu first.');
+  const token=await providerToken();
+  if(!token) throw new Error('Connect GitHub with repository access in the repository menu first.');
+  print('Checking the GitHub release destination…');
+  const plan=await prepareGithubRelease(token,cloneTarget,releaseFile,title,description);
+  const ok=await cloneDialog({title:'Publish GitHub release?',actionLabel:'Publish release',description:`Publish ${plan.file.name} (${plan.file.size.toLocaleString()} bytes) to ${plan.repo.owner}/${plan.repo.name} (${plan.private?'private':'PUBLIC'} repository). Title: ${plan.title}. Description: ${plan.description}. New tag: ${plan.tag}, pointing to ${plan.branch} commit ${plan.commit}. A public repository makes the release and file public. The file and GitHub token pass through this site's GitHub upload relay. A draft and tag may remain if uploading fails. Your local files will not be changed.`});
+  if(!ok)return print('Release cancelled. Nothing was created.');
+  const progress=document.createElement('div');progress.className='output-line';progress.setAttribute('role','status');progress.setAttribute('aria-live','polite');output.append(progress);
+  const result=await publishGithubRelease(token,plan,message=>{progress.textContent=message;body.scrollTop=body.scrollHeight;});
+  print(`Published ${result.asset}: ${result.url} (tag ${result.tag}).`, 'success');
+}
 async function command(line) {
   const args = tokenize(line), cmd = args.shift(); if (!cmd) return;
   if (cmd === 'help') return print(help);
   if (cmd === 'clear') { output.replaceChildren(); return; }
   if (cmd === 'wgit' && args[0] === 'clone') { args.shift(); if (args.length !== 1) throw new Error('Use wgit clone https://github.com/owner/repository'); return cloneGithub(args[0]); }
+  if (cmd === 'wgit' && args[0] === 'release') { args.shift(); if(args.length!==2) throw new Error('Use wgit release "title" "description". Put multi-word values in quotes.'); return releaseGithub(args[0],args[1]); }
   if (!fs) return print('Open a folder or try the demo workspace first.', 'error');
   if (cmd === 'pwd') return print(displayPath(cwd));
   if (cmd === 'ls') { const names = await pfs().readdir(cwd); return print(names.filter(n => args.includes('-a') || !n.startsWith('.')).sort().join('  ') || '(empty folder)'); }
@@ -407,7 +431,7 @@ $('#terminal-form').addEventListener('submit', e => {
 });
 
 mountTools({
-  getState: () => ({ fs, repo, cwd, name: rootName }), identity, refresh,
+  getState: () => ({hasReleaseFile:!!releaseFile, fs, repo, cwd, name: rootName }), identity, refresh,
   insertCommand: value => { input.value = value; input.focus(); }, selectCloneTarget,
   openDemo: () => $('#try-demo').click(), openFolder: () => ($('#open-folder') || $('#reconnect-folder'))?.click(),
   exclusive: async fn => {

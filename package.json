@@ -14,7 +14,8 @@
     "test:tools": "node browser-tests/tools.mjs",
     "test:releases": "node browser-tests/releases.mjs",
     "test:folder-copy": "node browser-tests/folder-copy.mjs",
-    "test:clone": "node browser-tests/clone.mjs"
+    "test:clone": "node browser-tests/clone.mjs",
+    "test:github-release": "node browser-tests/github-release.mjs"
   },
   "dependencies": {
     "@isomorphic-git/lightning-fs": "^4.6.2",
